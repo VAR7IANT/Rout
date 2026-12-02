@@ -42,7 +42,8 @@ So an "only" policy on a Direct node has two parts, both written by Rout, never 
 { "type": "direct", "tag": "egress",
   "domain_resolver": { "server": "rout-egress-dns", "strategy": "ipv6_only" } }   // names
 // dns
-{ "servers": [ { "type": "local", "tag": "rout-egress-dns" } ] }                 // the system resolver, as before
+{ "servers": [ { "type": "local", "tag": "rout-egress-dns", "prefer_go": true } ] }
+// route.default_domain_resolver = "rout-egress-dns" (also set under Auto)
 // route.rules (just before the ordinary entry -> egress route)
 { "inbound": ["entry"], "ip_version": 4, "action": "reject" }                    // literals
 ```
@@ -93,7 +94,7 @@ For an "only" policy it passes only when the allowed family works through the no
 ## 6. Persistence and upgrades
 
 * Stored per node in the existing profile; no new file, no migration. Old states, backups (`rout backup`, `--full`, the panel bundle) and restores load as Auto; a policy survives restart, `rout apply`, backup/restore and a new process.
-* `rout update` replaces the program only. The policy lives in `state.json`, so the new program regenerates the same configuration; `rout apply` after the update rewrites it from the state.
+* `rout update` replaces the program only. The policy lives in `state.json`, so the new program preserves the policy. Run `rout apply` after the update to regenerate existing engine files with the explicit system resolver; this validates and may restart the configured nodes. Do not edit generated JSON by hand.
 * Relay `outbound_policy`, NAT-VPS hosts, AI smart routing, subscriptions, exits and the other nodes are untouched by a change (compared byte-for-byte in tests).
 * **Downgrade.** The previous release (v0.5.1) already accepts a valid `outbound_policy` on any profile, so it loads a state that contains node policies, but it does **not** apply the field to nodes: after a downgrade (or restoring such a state into the older program) those nodes leave with the old, unrestricted behaviour. Nothing breaks loudly, so set nodes back deliberately before downgrading if the restriction matters, and re-check with *Test IPv6 egress* after any version change.
 
@@ -101,7 +102,7 @@ For an "only" policy it passes only when the allowed family works through the no
 
 * **UDP** (Hysteria2, TUIC, UDP over SOCKS): a session selects its address family once, when it starts; there is no per-packet fallback. "First" policies therefore fall back between sessions, not within one.
 * **Reality handshake** and the **AI exit** connection are outside the policy (the first is the camouflage server's dial; the second is the AI route's own exit).
-* A failing DNS server makes names fail; Rout does not invent an address.
+* Linux node services use the system resolver file, including a plain file, a resolvconf-managed file or a systemd-resolved stub via `/etc/resolv.conf`. The pinned engine tries the configured nameservers; Rout does not require D-Bus, select a public fallback or invent addresses when all configured resolvers fail. Portable client exports use the engine's native local resolver.
 * **Proxy exits**: see §3 — the website-side family is not enforced and cannot be verified from here.
 * The sandbox used for development has **no IPv6**. Tests that need an IPv6 listener or route (`::1` origins, the IPv6-success side of IPv6 only, the IPv6 side of IPv4 only) skip there and run in CI on GitHub's runners. Tests that prove the *exclusion* (IPv4 refused under IPv6 only) run everywhere.
 * **Not done:** a real dual-stack VPS (the acceptance scenario below), real providers, real phones. Loopback results are not production acceptance.

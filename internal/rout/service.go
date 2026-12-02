@@ -443,27 +443,11 @@ func (a *App) Logs(p Profile) error {
 	if e != nil {
 		return e // Cannot safely redact credentials without the state.
 	}
-	m, e := a.serviceManager()
+	text, e := a.serviceLog(s, p.ID, 60)
 	if e != nil {
 		return e
 	}
-	if m == "none" {
-		return errors.New("测试模式没有服务日志")
-	}
-	if m == "systemd" {
-		b, er := runOutput(15*time.Second, "journalctl", "-u", serviceName(p)+".service", "-n", "60", "--no-pager")
-		fmt.Print(redactProxySecrets(string(b), s))
-		return er
-	}
-	b, e := os.ReadFile("/var/log/" + serviceName(p) + ".log")
-	if e != nil {
-		return e
-	}
-	lines := strings.Split(string(b), "\n")
-	if len(lines) > 60 {
-		lines = lines[len(lines)-60:]
-	}
-	fmt.Println(redactProxySecrets(strings.Join(lines, "\n"), s))
+	fmt.Println(text)
 	return nil
 }
 
@@ -490,12 +474,13 @@ func redactProxySecrets(text string, s State) string {
 		if p.Outbound != nil {
 			add(*p.Outbound)
 		}
+		// A redactor must not depend on which protocol owns the log.
+		addValue(p.Password)
+		addValue(p.UUID)
+		addValue(p.PrivateKey)
+		addValue(p.ShortID)
 		if p.classicProxyNode() {
 			add(Proxy{Username: p.Username, Password: p.Password})
-		}
-		// Native engine credentials stay private whichever node's log is being shown.
-		if p.snellNode() || p.mtpNode() {
-			addValue(p.Password)
 		}
 		if p.mtpNode() {
 			if raw, e := hex.DecodeString(p.Password); e == nil {

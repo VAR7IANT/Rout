@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -246,18 +247,41 @@ func notifyTrafficReady() {
 // rotateLog keeps a supervise-daemon log bounded without signalling its writer: the
 // file is copied aside and truncated in place (the daemon writes with O_APPEND).
 func rotateLog(path string, limit int64) error {
-	st, e := os.Stat(path)
-	if e != nil || st.Size() <= limit {
+	f, e := os.OpenFile(path, os.O_RDWR|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if errors.Is(e, os.ErrNotExist) {
 		return nil
 	}
-	b, e := os.ReadFile(path)
 	if e != nil {
 		return e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return e
+	}
+	if !st.Mode().IsRegular() {
+		return fmt.Errorf("not a regular service log")
+	}
+	if limit < 1 || limit > openrcLogLimit {
+		return fmt.Errorf("invalid rotation limit")
+	}
+	if st.Size() <= limit {
+		return nil
+	}
+	// Keep the recent archive only, even if the logger was not rotated for a
+	// long time. Read from the same handle that will later be truncated.
+	keep := min(st.Size(), 2*limit)
+	b, e := io.ReadAll(io.NewSectionReader(f, st.Size()-keep, keep))
+	if e != nil {
+		return e
+	}
+	if int64(len(b)) != keep {
+		return io.ErrUnexpectedEOF
 	}
 	if e = AtomicWrite(path+".1", b, 0600); e != nil {
 		return e
 	}
-	return os.Truncate(path, 0)
+	return f.Truncate(0)
 }
 func (a *App) rotateServiceLogs() {
 	if m, e := a.serviceManager(); e != nil || m != "openrc" {
@@ -270,8 +294,11 @@ func (a *App) rotateServiceLogs() {
 	for _, p := range state.Profiles {
 		_ = rotateLog("/var/log/"+serviceName(p)+".log", openrcLogLimit)
 	}
-	_ = rotateLog("/var/log/"+a.trafficService()+".log", openrcLogLimit)
+	for _, name := range []string{a.trafficService(), a.webService(), a.subscriptionService()} {
+		_ = rotateLog("/var/log/"+name+".log", openrcLogLimit)
+	}
 }
+
 func (a *App) RunTraffic(ctx context.Context) error {
 	// A second daemon cannot renew leases or race the first daemon's checkpoints.
 	if e := os.MkdirAll(a.Home, 0700); e != nil {

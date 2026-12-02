@@ -5,7 +5,8 @@ import { useDebounced, useHotkey, useRemote } from '../core/hooks'
 import { useI18n, type MessageKey, type TFn } from '../core/i18n'
 import { useRouter } from '../core/router'
 import { useAct, useReauth } from '../core/session'
-import type { ExitRef, HostInfo, RelayList, RelayView } from '../core/types'
+import { useToast } from '../core/toast'
+import type { ExitRef, HostInfo, RelayList, ProfileDeletion, RelayView } from '../core/types'
 import { DiagRunner, InboundPicker, LoadState, Route, Section, SecretBox, StateTag, WarningTags, type HopKind, type Inbound } from '../ui/domain'
 import { Button, Checkbox, Empty, Field, Input, KV, Notice, PageHead, Panel, Search, Segmented, Select, Tabs, Tag, Textarea } from '../ui/kit'
 import { Confirm, Dialog, Drawer, Menu } from '../ui/overlay'
@@ -52,6 +53,7 @@ function relayHops(r: RelayView, t: TFn): { label: string; kind: HopKind }[] {
 function RelaysTab() {
   const { t } = useI18n()
   const act = useAct()
+  const toast = useToast()
   const { guard } = useReauth()
   const res = useRemote<RelayList>('/api/relays', { every: 10000 })
   const [query, setQuery] = useState('')
@@ -82,7 +84,7 @@ function RelaysTab() {
     await res.reload()
     return r
   }
-  const bulk = (action: string, ids: string[]) => api.post('/api/relays/bulk', { action, ids })
+  const bulk = (action: string, ids: string[]) => api.post<ProfileDeletion>('/api/relays/bulk', { action, ids })
   const toggle = (r: RelayView) => void change(() => bulk(r.enabled ? 'disable' : 'enable', [r.id]), t(r.enabled ? 'nodes.disabledOk' : 'nodes.enabled'))
   const restart = (r: RelayView) => void change(() => api.post(`/api/relays/${r.id}/restart`), t('nodes.restarted'))
   const bulkDone = t('nodes.bulk.done', { n: picked.length })
@@ -237,8 +239,10 @@ function RelaysTab() {
           onCancel={() => setDeleting(null)}
           onConfirm={async () => {
             const ids = deleting.map((r) => r.id)
-            const r = await act(() => guard(() => (ids.length === 1 ? api.del(`/api/relays/${ids[0]}`) : bulk('delete', ids))), { ok: t('relays.deleted') })
+            const r = await act(() => guard(() => (ids.length === 1 ? api.del<ProfileDeletion | null>(`/api/relays/${ids[0]}`) : bulk('delete', ids))))
             if (r === undefined) return
+            if (r?.cleanup_pending?.length) toast.push('info', t('nodes.deleteCleanupPending'))
+            else toast.push('ok', t('relays.deleted'))
             setDeleting(null)
             setSelected(new Set())
             setOpenId(null)

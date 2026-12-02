@@ -344,6 +344,10 @@ func (a *App) Commit(old, next State, force bool) error { return a.commit(old, n
 // commit is Commit with an optional restriction: when only is non-nil, force applies to
 // just those node IDs (used to re-apply AI routing without restarting every node).
 func (a *App) commit(old, next State, force bool, only map[string]bool) error {
+	return a.commitWithCleanup(old, next, force, only, nil)
+}
+
+func (a *App) commitWithCleanup(old, next State, force bool, only map[string]bool, result *profileDeletion) error {
 	// Effective AI routes are derived from the settings so that a settings-only change still
 	// shows up as a change of the affected nodes, and of no others.
 	old = old.withAIRoutes()
@@ -491,6 +495,18 @@ func (a *App) commit(old, next State, force bool, only map[string]bool) error {
 			return e
 		}
 	}
+	// Record cleanup before changing live services or state. If interrupted before
+	// state publication, retries ignore entries still referenced by state.json.
+	var removed []profileCleanup
+	for _, p := range old.Profiles {
+		if _, err := Find(next, p.ID); err != nil {
+			entry := cleanupFromProfile(p, a.trafficActive())
+			if err := a.recordProfileCleanup(entry); err != nil {
+				return errors.Join(fmt.Errorf("cannot record pending cleanup for %s: %w", p.ID, err), a.clearRolledBackCleanups(removed))
+			}
+			removed = append(removed, entry)
+		}
+	}
 	filesTouched := map[string]bool{}
 	servicesTouched := map[string]bool{}
 	rollback := func(cause error) error {
@@ -554,7 +570,7 @@ func (a *App) commit(old, next State, force bool, only map[string]bool) error {
 		if len(failures) > 0 {
 			return fmt.Errorf("操作失败：%w；恢复时还有错误：%v，请检查 rout status", cause, failures)
 		}
-		return fmt.Errorf("操作失败，已恢复原配置：%w", cause)
+		return errors.Join(fmt.Errorf("操作失败，已恢复原配置：%w", cause), a.clearRolledBackCleanups(removed))
 	}
 	for _, p := range next.Profiles {
 		if !changed[p.ID] {
@@ -571,7 +587,7 @@ func (a *App) commit(old, next State, force bool, only map[string]bool) error {
 		if er != nil {
 			servicesTouched[p.ID] = true
 			if e := a.removeService(p); e != nil {
-				return rollback(e)
+				return rollback(fmt.Errorf("remove service %s: %w", p.ID, e))
 			}
 		} else if p.Enabled && !after.Enabled {
 			servicesTouched[p.ID] = true
@@ -611,15 +627,17 @@ func (a *App) commit(old, next State, force bool, only map[string]bool) error {
 	for _, line := range skipped {
 		a.printf("已跳过（未修改，证书需更新）：%s\n", line)
 	}
-	for _, p := range old.Profiles {
-		if _, er := Find(next, p.ID); er != nil {
-			if a.trafficActive() {
-				if e = a.removeTraffic(p); e != nil {
-					return e
-				}
-			}
-			if e := os.RemoveAll(a.profileDir(p.ID)); e != nil {
-				return e
+	// Configuration and service changes have committed. Cleanup failures are
+	// recoverable warnings, not mutation failures. Leave the durable record.
+	for _, entry := range removed {
+		if result != nil {
+			result.Count++
+		}
+		if err := a.runProfileCleanup(entry); err != nil {
+			if result != nil {
+				result.CleanupPending = append(result.CleanupPending, entry.ID)
+			} else {
+				fmt.Println(fmt.Sprintf(a.T("对象 %s 已删除，但清理待完成；运行 rout doctor --fix"), entry.ID))
 			}
 		}
 	}

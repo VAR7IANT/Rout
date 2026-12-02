@@ -5,18 +5,33 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/VAR7IANT/Rout/internal/remote"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
+
+	"github.com/VAR7IANT/Rout/internal/remote"
 )
 
 const (
 	backupFormat  = "rout-backup"
 	backupVersion = 2
 	backupMaxSize = 24 << 20
+
+	// Snapshots are disposable caches. Keep their input and JSON decoding budgets
+	// below the restore limit, leaving space for source definitions and live state.
+	backupSnapshotMaxFile  = 4 << 20
+	backupSnapshotMaxTotal = 12 << 20
+	backupSnapshotMaxCount = maxRemoteSources
+	// Byte limits alone do not bound decoded memory: a compact array of empty
+	// objects, for example, can expand into a large slice of remote.Node structs.
+	backupSnapshotMaxStructure = 96 << 10
+	// Imported YAML has a nesting limit of 20; allow overhead for the snapshot
+	// wrapper, without letting deeply nested JSON inflate pretty output.
+	backupSnapshotMaxDepth = 32
 )
 
 // BackupBundle is the full backup written by the panel (and `rout backup --full`): the state
@@ -58,15 +73,113 @@ func (a *App) BackupBundle(now time.Time) (BackupBundle, error) {
 	}
 	b := BackupBundle{Format: backupFormat, Version: backupVersion, RoutVersion: Version, CreatedAt: now.UTC(), State: sb}
 	if len(cfg.Sources) > 0 {
-		rb := &RemoteBackup{Sources: cfg.Sources, Snapshots: map[string]*RemoteSnapshot{}}
-		for _, src := range cfg.Sources {
-			if snap, er := a.loadRemoteSnapshot(src.ID); er == nil && snap != nil {
-				rb.Snapshots[src.ID] = snap
-			}
-		}
+		rb := &RemoteBackup{Sources: cfg.Sources}
+		rb.Snapshots, rb.SnapshotsOmitted = a.backupSnapshots(cfg.Sources)
 		b.Remote = rb
 	}
 	return b, nil
+}
+
+// backupSnapshots reads only files known to the current source configuration.
+func (a *App) backupSnapshots(sources []RemoteSource) (map[string]*RemoteSnapshot, bool) {
+	if len(sources) > backupSnapshotMaxCount {
+		return nil, true
+	}
+	out := make(map[string]*RemoteSnapshot)
+	remaining := int64(backupSnapshotMaxTotal)
+	structure := backupSnapshotMaxStructure
+	for _, src := range sources {
+		if !idPattern.MatchString(src.ID) {
+			return nil, true
+		}
+		raw, err := readBackupSnapshot(a.remoteSnapshotPath(src.ID), min(backupSnapshotMaxFile, remaining))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, true
+		}
+		remaining -= int64(len(raw))
+		var ok bool
+		structure, ok = backupSnapshotStructureRemaining(raw, structure)
+		if !ok {
+			return nil, true
+		}
+		var snap RemoteSnapshot
+		if err = json.Unmarshal(raw, &snap); err != nil || snap.SourceID != src.ID ||
+			len(snap.Nodes) > remote.MaxNodes || len(snap.Issues) > maxRemoteIssues {
+			return nil, true
+		}
+		out[src.ID] = &snap
+	}
+	return out, false
+}
+
+func readBackupSnapshot(path string, limit int64) ([]byte, error) {
+	// Open without following symlinks or waiting on a FIFO. Stat the opened file
+	// to check its actual type and size, then cap reads even if it grows.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() > limit {
+		return nil, errors.New("backup snapshot is not a regular file within its size budget")
+	}
+	return readBackupSnapshotBytes(f, limit)
+}
+
+func readBackupSnapshotBytes(r io.Reader, limit int64) ([]byte, error) {
+	raw, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(raw)) > limit {
+		return nil, errors.New("backup snapshot exceeded its read budget")
+	}
+	return raw, nil
+}
+
+// Count container openings and entry separators outside strings before decoding.
+// Malformed JSON is subsequently rejected by encoding/json within this budget.
+func backupSnapshotStructureRemaining(raw []byte, budget int) (int, bool) {
+	var quoted, escaped bool
+	depth := 0
+	for _, c := range raw {
+		if quoted {
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				quoted = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			quoted = true
+		case '{', '[':
+			depth++
+			if depth > backupSnapshotMaxDepth {
+				return 0, false
+			}
+			budget--
+		case '}', ']':
+			depth--
+		case ',':
+			budget--
+		}
+		if budget < 0 {
+			return 0, false
+		}
+	}
+	return budget, true
 }
 
 // EncodeBackup serializes a full backup and guarantees that the result is within what
@@ -329,7 +442,7 @@ func (a *App) RestoreBackup(p *parsedBackup) error {
 	}
 	if p.Full {
 		// Refuse before anything is committed if the sources could not be written back and
-		// read again, so a restore never leaves the state and the sources out of step.
+		// read again. Later disk errors still need a separate recovery step.
 		rc := p.Remote
 		rc.Schema = remoteSchema
 		if er := rc.validate(); er != nil {
@@ -340,9 +453,25 @@ func (a *App) RestoreBackup(p *parsedBackup) error {
 		}
 	}
 	if p.Full {
-		// Keep the current sources next to the restore so it can be undone by hand.
-		if cur, er := os.ReadFile(a.remoteConfigPath()); er == nil {
-			_ = AtomicWrite(a.remotePath("sources.json.pre-restore"), cur, 0600)
+		// A full restore must not proceed without a readable recovery copy of
+		// the source definitions it will overwrite.
+		f, er := os.OpenFile(a.remoteConfigPath(), os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+		if er == nil {
+			info, statErr := f.Stat()
+			if statErr != nil || !info.Mode().IsRegular() {
+				f.Close()
+				return fmt.Errorf("sources before restore is not a readable regular file")
+			}
+			cur, readErr := readAllLimit(f, remoteRecoverBytes)
+			closeErr := f.Close()
+			if er := errors.Join(readErr, closeErr); er != nil {
+				return fmt.Errorf("read sources before restore: %w", er)
+			}
+			if er := AtomicWrite(a.remotePath("sources.json.pre-restore"), cur, 0600); er != nil {
+				return fmt.Errorf("save sources before restore: %w", er)
+			}
+		} else if !errors.Is(er, os.ErrNotExist) {
+			return fmt.Errorf("open sources before restore: %w", er)
 		}
 	}
 	if e = a.Commit(old, next, true); e != nil {

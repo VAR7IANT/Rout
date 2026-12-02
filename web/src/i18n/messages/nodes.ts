@@ -100,6 +100,7 @@ export const nodes = {
   'nodes.deleteImpact.link': ['客户端使用该节点的链接将立即失效。', '用戶端使用該節點的連結將立即失效。', 'Client links to this node stop working at once.'],
   'nodes.deleteImpact.subs': ['会从这些订阅中移除：{names}', '會從這些訂閱中移除：{names}', 'It is removed from these subscriptions: {names}'],
   'nodes.deleteImpact.port': ['对应的监听端口与服务会被释放。', '對應的監聽連接埠與服務會被釋放。', 'Its listening port and service are released.'],
+  'nodes.deleteCleanupPending': ['已删除，但仍有清理待完成；请在服务器运行 rout doctor --fix', '已刪除，但仍有清理待完成；請在伺服器執行 rout doctor --fix', 'Deleted; cleanup is still pending. Run rout doctor --fix on the server.'],
   'nodes.deleted': ['已删除', '已刪除', 'Deleted'],
   'nodes.enabled': ['已启用', '已啟用', 'Enabled'],
   'nodes.disabledOk': ['已停用', '已停用', 'Disabled'],

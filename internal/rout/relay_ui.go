@@ -750,9 +750,11 @@ func (u *UI) relayDelete(s State, p Profile) error {
 	if !u.yes(fmt.Sprintf(u.a.T("删除中转 %s 及其服务"), p.Name), false) {
 		return u.err
 	}
-	if e := u.a.Commit(s, removeProfile(s, p.ID), false); e != nil {
-		return e
+	result, err := u.a.deleteProfiles([]string{p.ID}, p.Kind)
+	if err != nil {
+		return err
 	}
 	u.good("中转已删除")
+	u.showProfileCleanup(result)
 	return nil
 }

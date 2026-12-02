@@ -520,7 +520,7 @@ func (u *UI) webUninstall() error {
 		return errCancelled
 	}
 	if hs, e := u.a.loadWebHTTPSState(); e == nil && hs.Ownership == "managed" && !hs.Removed {
-		if u.yes("同时移除面板的 HTTPS 站点（证书与其他站点保持不变）", true) {
+		if u.yes("同时移除面板的 HTTPS 站点（证书与其他站点保持不变）", false) {
 			if e = u.a.RemoveWebHTTPS(); e != nil {
 				return e
 			}

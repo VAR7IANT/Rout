@@ -16,21 +16,25 @@ func (u *UI) selectProtocols() []string {
 		fmt.Fprintf(u.writer(), "  %s  %s\n", u.paint(accent, fmt.Sprintf("%2d", i+1)), label)
 	}
 	for u.err == nil {
-		raw := u.ask("选择协议，可多选，如 1 2（0 取消）", "1")
-		if u.err == nil && (normalizeInput(raw) == "0" || menuShortcut(raw) == "back") {
+		raw := normalizeInput(u.ask("选择协议，可多选，如 1 2（0 取消）", "1"))
+		if u.err != nil || raw == "0" || menuShortcut(raw) == "back" {
+			return nil
+		}
+		if menuShortcut(raw) == "quit" {
+			u.err = errQuit
 			return nil
 		}
 		parts := strings.Fields(strings.ReplaceAll(raw, ",", " "))
 		ok := len(parts) > 0
-		seen := map[string]bool{}
+		seen := map[int]bool{}
 		var selected []string
 		for _, v := range parts {
 			n, er := strconv.Atoi(v)
-			if er != nil || n < 1 || n > len(createProtocols) || seen[v] {
+			if er != nil || n < 1 || n > len(createProtocols) || seen[n] {
 				ok = false
 				break
 			}
-			seen[v] = true
+			seen[n] = true
 			selected = append(selected, createProtocols[n-1])
 		}
 		if ok {
@@ -293,16 +297,26 @@ confirm:
 	if u.interactive() && contains(selected, protoMTP) {
 		for _, id := range created {
 			p, _ := Find(next, id)
-			if p.mtpNode() && u.yes("复制 Telegram 导入链接", false) {
-				link, e := p.Share()
-				if e != nil {
+			if p.mtpNode() {
+				if e = u.copyTelegramImportLink(p); e != nil {
 					return e
 				}
-				u.copyLink(link)
 			}
 		}
 	}
 	return u.err
+}
+
+func (u *UI) copyTelegramImportLink(p Profile) error {
+	if !u.yes("复制 Telegram 导入链接", true) {
+		return u.err
+	}
+	link, e := p.Share()
+	if e != nil {
+		return e
+	}
+	u.copyLink(link)
+	return nil
 }
 
 // createAdvanced groups the rarely needed choices so the default path stays short.

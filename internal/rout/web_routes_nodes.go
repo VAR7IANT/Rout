@@ -390,18 +390,12 @@ func (s *WebServer) deleteProfile(kind string) func(c *reqCtx) (any, error) {
 		if e != nil {
 			return nil, e
 		}
-		st, e := c.a.Load()
+		result, e := c.a.deleteProfiles([]string{id}, kind)
 		if e != nil {
 			return nil, e
 		}
-		if _, e := profileOfKind(st, id, kind); e != nil {
-			return nil, e
-		}
-		if e := c.a.DeleteProfiles([]string{id}); e != nil {
-			return nil, e
-		}
 		s.changed()
-		return nil, nil
+		return result, nil
 	}
 }
 
@@ -516,6 +510,17 @@ func (s *WebServer) bulkProfiles(kind string) func(c *reqCtx) (any, error) {
 		if len(req.IDs) == 0 || len(req.IDs) > 200 {
 			return nil, errBad("请选择 1 到 200 个对象")
 		}
+		if strings.TrimSpace(req.Action) == "delete" {
+			if e := c.needReauth(); e != nil {
+				return nil, e
+			}
+			result, e := c.a.deleteProfiles(req.IDs, kind)
+			if e != nil {
+				return nil, e
+			}
+			s.changed()
+			return result, nil
+		}
 		st, e := c.a.Load()
 		if e != nil {
 			return nil, e
@@ -535,10 +540,6 @@ func (s *WebServer) bulkProfiles(kind string) func(c *reqCtx) (any, error) {
 			e = c.a.SetNodesEnabled(req.IDs, true)
 		case "disable":
 			e = c.a.SetNodesEnabled(req.IDs, false)
-		case "delete":
-			if e = c.needReauth(); e == nil {
-				e = c.a.DeleteProfiles(req.IDs)
-			}
 		case "bind_exit":
 			if kind != "node" {
 				return nil, errBad("只有节点可以绑定出口")

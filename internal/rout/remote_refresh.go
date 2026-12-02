@@ -113,21 +113,12 @@ func (a *App) RefreshRemoteSource(ctx context.Context, id string) (RemoteRefresh
 
 	parsed, ui, title, e := a.downloadAndParse(ctx, src)
 	if e != nil {
-		a.recordRefreshFailure(id, old, now, e)
+		a.recordRefreshFailure(src, old, now, e)
 		return zero, e
 	}
-	// The source may have been edited or deleted while we were downloading; never write the
-	// result of a request made with stale settings.
-	if cur, e2 := a.loadRemoteConfig(); e2 != nil {
-		return zero, e2
-	} else if j, ok := cur.find(id); !ok {
-		return zero, errors.New("订阅源在刷新期间被删除")
-	} else if cur.Sources[j].URL != src.URL || cur.Sources[j].Content != src.Content {
-		return zero, errors.New("订阅源在刷新期间被修改，请重新刷新")
-	}
 	snap := snapshotFrom(id, parsed, ui, title, now)
-	if e = a.saveRemoteSnapshot(snap); e != nil {
-		a.recordRefreshFailure(id, old, now, e)
+	if e = a.publishRemoteRefresh(src, snap); e != nil {
+		a.recordRefreshFailure(src, old, now, e)
 		return zero, e
 	}
 	res := RemoteRefreshResult{Format: parsed.Format, Valid: len(snap.Nodes)}
@@ -182,25 +173,46 @@ func (a *App) downloadAndParse(ctx context.Context, src RemoteSource) (remote.Pa
 	return p, ui, title, nil
 }
 
+// publishRemoteRefresh checks and writes under the same source-config lock used
+// for edits and deletion. Neither a successful result nor failure status from
+// a stale request should overwrite the snapshot for the current source.
+func (a *App) publishRemoteRefresh(src RemoteSource, snap *RemoteSnapshot) error {
+	unlock, err := lockFile(a.remotePath(".lock"), remoteLockWait)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	cfg, err := a.loadRemoteConfig()
+	if err != nil {
+		return err
+	}
+	i, ok := cfg.find(src.ID)
+	if !ok {
+		return errors.New("订阅源在刷新期间被删除")
+	}
+	cur := cfg.Sources[i]
+	if cur.Kind != src.Kind || cur.URL != src.URL || cur.Content != src.Content ||
+		cur.UserAgent != src.UserAgent || cur.Enabled != src.Enabled || !cur.CreatedAt.Equal(src.CreatedAt) {
+		return errors.New("订阅源在刷新期间被修改，请重新刷新")
+	}
+	return a.saveRemoteSnapshot(snap)
+}
+
 // recordRefreshFailure stores the error next to the untouched last good snapshot.
-func (a *App) recordRefreshFailure(id string, old *RemoteSnapshot, now time.Time, cause error) {
+func (a *App) recordRefreshFailure(src RemoteSource, old *RemoteSnapshot, now time.Time, cause error) {
 	var snap RemoteSnapshot
 	if old != nil {
 		snap = *old
 	} else {
-		snap = RemoteSnapshot{SourceID: id, Nodes: []remote.Node{}}
+		snap = RemoteSnapshot{SourceID: src.ID, Nodes: []remote.Node{}}
 	}
 	snap.Status.State = "error"
 	snap.Status.LastAttempt = now
 	snap.Status.LastError = redactError(cause)
 	snap.Status.Failures++
-	// Best effort: if even this cannot be written the old file is still intact.
-	if cur, e := a.loadRemoteConfig(); e == nil {
-		if _, ok := cur.find(id); !ok {
-			return
-		}
-	}
-	_ = a.saveRemoteSnapshot(&snap)
+	// Failure status is best effort. The original error is returned and a
+	// stale or unwritable snapshot remains untouched.
+	_ = a.publishRemoteRefresh(src, &snap)
 }
 
 // nextRefresh is when a source is due again. It depends only on persisted data, so a restart

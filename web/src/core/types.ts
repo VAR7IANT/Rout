@@ -601,3 +601,9 @@ export interface PanelRepairResult {
   pending: boolean
   diagnosis: string
 }
+
+
+export interface ProfileDeletion {
+  count: number
+  cleanup_pending?: string[]
+}
