@@ -277,6 +277,20 @@ func Run(args []string) (result error) {
 	}
 	p, e := Find(s, args[1])
 	if e != nil {
+		if cmd == "delete" && idPattern.MatchString(args[1]) {
+			if _, err := a.loadProfileCleanup(args[1]); err == nil {
+				if !u.yes("重试已删除对象的清理", false) {
+					return u.err
+				}
+				handled, err := a.retryProfileCleanup(args[1], "")
+				if err != nil {
+					u.showProfileCleanup(profileDeletion{CleanupPending: []string{args[1]}})
+				} else if handled {
+					u.good(fmt.Sprintf(a.T("已完成对象 %s 的清理"), args[1]))
+				}
+				return nil
+			}
+		}
 		return e
 	}
 	switch cmd {
@@ -323,7 +337,12 @@ func Run(args []string) (result error) {
 		if !u.yes(fmt.Sprintf(a.T("删除 %s"), p.Name), false) {
 			return u.err
 		}
-		return a.Commit(s, removeProfile(s, p.ID), false)
+		result, err := a.deleteProfiles([]string{p.ID}, p.Kind)
+		if err == nil {
+			u.good("对象已删除")
+			u.showProfileCleanup(result)
+		}
+		return err
 	case "logs":
 		return a.Logs(p)
 	}

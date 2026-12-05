@@ -10,8 +10,8 @@ import (
 //
 // A node's traffic leaves through the "egress" outbound: a Direct connection by default, or
 // the node's outbound proxy. Profile.OutboundPolicy (the same field and values relays use, see
-// netpolicy.go) says which IP family that outbound may use. Unset means "auto": the generated
-// configuration is then byte-for-byte what earlier versions wrote.
+// netpolicy.go) says which IP family that outbound may use. Unset means "auto": no
+// address family override is given to the host resolver.
 //
 // What sing-box 1.14 enforces, established against the real engine (docs/NODE_EGRESS.md):
 //
@@ -30,7 +30,7 @@ import (
 // the proxy's decision and cannot be enforced from here. The scope is reported everywhere
 // (menu, panel, diagnostics) instead of being papered over.
 
-// egressDNSTag names the resolver the generated configuration defines for a non-auto policy.
+// egressDNSTag names the host resolver used by generated sing-box configurations.
 const egressDNSTag = "rout-egress-dns"
 
 // Scopes of a node's outbound policy.
@@ -75,15 +75,6 @@ func (p Profile) egressDial() M {
 		return nil
 	}
 	return M{"domain_resolver": M{"server": egressDNSTag, "strategy": s}}
-}
-
-// egressDNS returns the "dns" section a non-auto policy needs, nil for auto. The resolver is
-// the system's own, exactly what an unset outbound uses.
-func (p Profile) egressDNS() M {
-	if p.egressDial() == nil {
-		return nil
-	}
-	return M{"servers": []any{M{"type": "local", "tag": egressDNSTag}}}
 }
 
 // egressFamilyRule returns the route rule that makes an "only" policy hold for destinations

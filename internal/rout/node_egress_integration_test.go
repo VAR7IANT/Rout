@@ -610,6 +610,7 @@ func TestIntegrationNodeEgressTestEndToEnd(t *testing.T) {
 			route["rules"] = kept
 			// the resolver is also replaced by a permissive one: the node now behaves like Auto
 			delete(cfg["outbounds"].([]any)[0].(map[string]any), "domain_resolver")
+			delete(route, "default_domain_resolver")
 			delete(cfg, "dns")
 		})
 		if rep.Result != egressFail {

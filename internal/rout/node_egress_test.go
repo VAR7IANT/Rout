@@ -58,7 +58,7 @@ func egressOutbound(t *testing.T, cfg M) M {
 	return nil
 }
 
-func TestNodeEgressAutoRendersExactlyWhatEarlierVersionsWrote(t *testing.T) {
+func TestNodeEgressAutoKeepsDefaultSystemResolverWithoutFamilyOverride(t *testing.T) {
 	for _, protocol := range []string{"vless", "anytls", "ss", "hy2", "tuic"} {
 		dir := t.TempDir()
 		p := fixture(t, protocol)
@@ -70,8 +70,8 @@ func TestNodeEgressAutoRendersExactlyWhatEarlierVersionsWrote(t *testing.T) {
 			}
 		}
 		cfg := egressNodeConfig(t, fixture(t, protocol))
-		if _, ok := cfg["dns"]; ok {
-			t.Fatalf("%s: auto must not add a dns section", protocol)
+		if cfg["route"].(M)["default_domain_resolver"] != egressDNSTag || cfg["dns"] == nil {
+			t.Fatalf("%s: auto must inherit the explicit system resolver", protocol)
 		}
 		if !reflect.DeepEqual(egressOutbound(t, cfg), M{"type": "direct", "tag": "egress"}) {
 			t.Fatalf("%s: auto egress is %v", protocol, egressOutbound(t, cfg))
@@ -106,7 +106,7 @@ func TestNodeEgressPoliciesProduceTheDocumentedConfiguration(t *testing.T) {
 			t.Fatalf("%s: domain_resolver %v, want %v", c.policy, out["domain_resolver"], want)
 		}
 		dns := cfg["dns"].(M)["servers"].([]any)
-		if len(dns) != 1 || !reflect.DeepEqual(dns[0], M{"type": "local", "tag": egressDNSTag}) {
+		if len(dns) != 1 || !reflect.DeepEqual(dns[0], M{"type": "local", "tag": egressDNSTag, "prefer_go": true}) {
 			t.Fatalf("%s: dns servers %v", c.policy, dns)
 		}
 		rules := routeRules(t, cfg)
@@ -300,7 +300,7 @@ func TestNodeEgressDoesNotTouchRelays(t *testing.T) {
 	if e := r.Validate(); e == nil {
 		t.Fatal("a native relay must still refuse an IPv4 literal under IPv6 only")
 	}
-	if len(r.egressDial()) != 0 || r.egressFamilyRule() != nil || r.egressDNS() != nil {
+	if len(r.egressDial()) != 0 || r.egressFamilyRule() != nil {
 		t.Fatal("relays never get node egress options")
 	}
 	cfg, e := serverConfig(Profile{ID: "bbbbbbbbbbbb", Kind: "relay", Enabled: true, Protocol: "tcp", Listen: "0.0.0.0", Port: 24601, Target: "203.0.113.20:443"}, t.TempDir())
@@ -397,8 +397,9 @@ func TestSetNodeOutboundPolicyKeepsEverythingElseAndOnlyRewritesThatNode(t *test
 	if n, _ := Find(s, a1.ID); n.OutboundPolicy != "" {
 		t.Fatalf("Auto must be stored as unset, got %q", n.OutboundPolicy)
 	}
-	if strings.Contains(string(read(a1)), "domain_resolver") || strings.Contains(string(read(a1)), `"dns"`) {
-		t.Fatal("Auto left egress options behind")
+	autoCfg := string(read(a1))
+	if strings.Contains(autoCfg, `"strategy"`) || strings.Contains(autoCfg, `"ip_version"`) || !strings.Contains(autoCfg, `"default_domain_resolver"`) {
+		t.Fatal("Auto must use the default resolver without a family override")
 	}
 	// invalid input and relays
 	if e := a.SetNodeOutboundPolicy(a1.ID, "bogus", false); e == nil {

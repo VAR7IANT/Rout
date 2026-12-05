@@ -20,6 +20,10 @@ import (
 // write when the file changed since the load; the operation is then retried on the new
 // state a few times so two administrators (or the CLI) do not collide spuriously.
 func (a *App) webMutate(change func(old State) (State, error)) error {
+	return a.webMutateWithCommit(change, a.Commit)
+}
+
+func (a *App) webMutateWithCommit(change func(old State) (State, error), commit func(old, next State, force bool) error) error {
 	var last error
 	for attempt := 0; attempt < 3; attempt++ {
 		old, e := a.Load()
@@ -30,7 +34,7 @@ func (a *App) webMutate(change func(old State) (State, error)) error {
 		if e != nil {
 			return e
 		}
-		if last = a.Commit(old, next, false); last == nil {
+		if last = commit(old, next, false); last == nil {
 			return nil
 		}
 		if !errors.Is(last, errStateChanged) {
@@ -348,19 +352,61 @@ func (a *App) SetNodesEnabled(ids []string, enabled bool) error {
 
 // DeleteProfiles removes nodes or relays (and their service units) in one commit.
 func (a *App) DeleteProfiles(ids []string) error {
-	if len(ids) == 0 || len(ids) > 200 {
-		return errors.New("请选择 1–200 个对象")
+	result, err := a.deleteProfiles(ids, "")
+	for _, id := range result.CleanupPending {
+		fmt.Println(fmt.Sprintf(a.T("对象 %s 已删除，但清理待完成；运行 rout doctor --fix"), id))
 	}
-	return a.webMutate(func(old State) (State, error) {
+	return err
+}
+
+func (a *App) deleteProfiles(ids []string, kind string) (result profileDeletion, err error) {
+	if len(ids) == 0 || len(ids) > 200 {
+		return result, errors.New("请选择 1–200 个对象")
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if !idPattern.MatchString(id) || seen[id] {
+			return result, errBad("对象 ID 无效或重复")
+		}
+		seen[id] = true
+	}
+	var retry []string
+	err = a.webMutateWithCommit(func(old State) (State, error) {
 		next := old
+		retry = nil
 		for _, id := range ids {
-			if _, e := Find(next, id); e != nil {
-				return old, e
+			p, findErr := Find(old, id)
+			if findErr != nil {
+				if kind != "" {
+					entry, loadErr := a.loadProfileCleanup(id)
+					if loadErr != nil || entry.Kind != kind {
+						return old, errNotFound("找不到对象")
+					}
+				}
+				retry = append(retry, id)
+				continue
+			}
+			if kind != "" && p.Kind != kind {
+				return old, errNotFound("找不到对象")
 			}
 			next = removeProfile(next, id)
 		}
 		return next, nil
+	}, func(old, next State, force bool) error {
+		if len(retry) == len(ids) {
+			return nil
+		}
+		return a.commitWithCleanup(old, next, force, nil, &result)
 	})
+	if err != nil {
+		return result, err
+	}
+	for _, id := range retry {
+		if _, retryErr := a.retryProfileCleanup(id, kind); retryErr != nil {
+			result.CleanupPending = append(result.CleanupPending, id)
+		}
+	}
+	return result, nil
 }
 
 // RenameProfile changes a node's or relay's display name.

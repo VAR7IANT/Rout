@@ -580,5 +580,11 @@ func (m nftMeter) Delete(p Profile) error {
 	if e := m.checkExisting(p); e != nil {
 		return e
 	}
-	return nftApply("delete table inet " + m.table(p) + "\n")
+	e := nftApply("delete table inet " + m.table(p) + "\n")
+	if e != nil && errors.Is(m.checkExisting(p), errMeterMissing) {
+		// The table might have disappeared between attestation and the delete
+		// transaction. Only independently confirmed absence is idempotent.
+		return errMeterMissing
+	}
+	return e
 }

@@ -139,7 +139,7 @@ func serverConfig(p Profile, dir string) (M, error) {
 	}
 	// The node's outbound IP family (node_egress.go): dial options on the egress outbound, the
 	// resolver they refer to, and for an "only" policy the rule that also covers destinations
-	// that are IP addresses. Auto adds nothing, so legacy nodes render exactly as before.
+	// that are IP addresses. Auto leaves the dial strategy unset.
 	for k, v := range p.egressDial() {
 		out[k] = v
 	}
@@ -172,9 +172,7 @@ func serverConfig(p Profile, dir string) (M, error) {
 		logLevel = "fatal"
 	}
 	cfg := M{"log": M{"level": logLevel, "timestamp": true}, "inbounds": []any{in}, "outbounds": outbounds, "route": M{"rules": rules, "final": "egress"}}
-	if dns := p.egressDNS(); dns != nil {
-		cfg["dns"] = dns
-	}
+	withSingBoxSystemDNS(cfg, true)
 	return cfg, nil
 }
 
@@ -196,7 +194,7 @@ func ClientConfig(p Profile, host string, port, localPort int) (M, error) {
 		if e != nil {
 			return nil, e
 		}
-		return M{"log": M{"level": "warn"}, "inbounds": []any{M{"type": "mixed", "listen": "127.0.0.1", "listen_port": localPort}}, "outbounds": []any{out}, "route": M{"final": "node"}}, nil
+		return withSingBoxSystemDNS(M{"log": M{"level": "warn"}, "inbounds": []any{M{"type": "mixed", "listen": "127.0.0.1", "listen_port": localPort}}, "outbounds": []any{out}, "route": M{"final": "node"}}, false), nil
 	}
 	out = M{"tag": "node", "server": host, "server_port": port}
 	switch p.Protocol {
@@ -236,7 +234,23 @@ func ClientConfig(p Profile, host string, port, localPort int) (M, error) {
 			out["tls"].(M)["alpn"] = []string{"h3"}
 		}
 	}
-	return M{"log": M{"level": "warn"}, "inbounds": []any{M{"type": "mixed", "tag": "local", "listen": "127.0.0.1", "listen_port": localPort}}, "outbounds": []any{out}, "route": M{"final": "node"}}, nil
+	return withSingBoxSystemDNS(M{"log": M{"level": "warn"}, "inbounds": []any{M{"type": "mixed", "tag": "local", "listen": "127.0.0.1", "listen_port": localPort}}, "outbounds": []any{out}, "route": M{"final": "node"}}, false), nil
+}
+
+// withSingBoxSystemDNS adds the current typed DNS schema. A route-level default
+// serves the direct outbound's destination names, plus named upstreams (including
+// AI exits and Reality handshakes). Explicit egress strategies still override it.
+// Linux services use the resolver file (including a systemd-resolved stub or
+// resolvconf-generated file) rather than depending on a working system D-Bus.
+// The engine retries configured nameservers; Rout does not select a public DNS.
+func withSingBoxSystemDNS(cfg M, linuxService bool) M {
+	server := M{"type": "local", "tag": egressDNSTag}
+	if linuxService {
+		server["prefer_go"] = true
+	}
+	cfg["dns"] = M{"servers": []any{server}}
+	cfg["route"].(M)["default_domain_resolver"] = egressDNSTag
+	return cfg
 }
 
 func JSON(v any) ([]byte, error) { return json.MarshalIndent(v, "", "  ") }

@@ -4,7 +4,8 @@ import { dateTime, isPort, portDigits } from '../core/format'
 import { useDebounced, useHotkey, useRemote } from '../core/hooks'
 import { useI18n, type MessageKey } from '../core/i18n'
 import { useAct, useReauth } from '../core/session'
-import type { ExitRef, HostInfo, NodeList, NodeView, PolicyChoice, ProtocolInfo } from '../core/types'
+import { useToast } from '../core/toast'
+import type { ExitRef, HostInfo, NodeList, ProfileDeletion, NodeView, PolicyChoice, ProtocolInfo } from '../core/types'
 import { DiagRunner, InboundPicker, LoadState, NameDialog, Reveal, Section, SecretBox, SecretValue, StateTag, Traffic, WarningTags, type Inbound } from '../ui/domain'
 import { Button, Checkbox, Empty, Field, Input, KV, PageHead, Panel, Search, Select, Tag } from '../ui/kit'
 import { Confirm, Dialog, Drawer, Menu } from '../ui/overlay'
@@ -20,6 +21,7 @@ const gb = (n: number) => `${(n / 1024 ** 3).toFixed(2)} GB`
 export function NodesPage() {
   const { t } = useI18n()
   const act = useAct()
+  const toast = useToast()
   const { guard } = useReauth()
   const res = useRemote<NodeList>('/api/nodes', { every: 10000 })
   const [query, setQuery] = useState('')
@@ -64,7 +66,7 @@ export function NodesPage() {
     await res.reload()
     return r
   }
-  const bulk = (action: string, ids: string[], extra?: Record<string, string>) => api.post<{ count: number }>('/api/nodes/bulk', { action, ids, ...extra })
+  const bulk = (action: string, ids: string[], extra?: Record<string, string>) => api.post<ProfileDeletion>('/api/nodes/bulk', { action, ids, ...extra })
   const toggle = (n: NodeView) => void change(() => bulk(n.enabled ? 'disable' : 'enable', [n.id]), t(n.enabled ? 'nodes.disabledOk' : 'nodes.enabled'))
   const restart = (n: NodeView) => void change(() => api.post(`/api/nodes/${n.id}/restart`), t('nodes.restarted'))
   const bulkDone = t('nodes.bulk.done', { n: picked.length })
@@ -270,8 +272,10 @@ export function NodesPage() {
           onCancel={() => setDeleting(null)}
           onConfirm={async () => {
             const ids = deleting.map((n) => n.id)
-            const r = await act(() => guard(() => (ids.length === 1 ? api.del(`/api/nodes/${ids[0]}`) : bulk('delete', ids))), { ok: t('nodes.deleted') })
+            const r = await act(() => guard(() => (ids.length === 1 ? api.del<ProfileDeletion | null>(`/api/nodes/${ids[0]}`) : bulk('delete', ids))))
             if (r === undefined) return
+            if (r?.cleanup_pending?.length) toast.push('info', t('nodes.deleteCleanupPending'))
+            else toast.push('ok', t('nodes.deleted'))
             setDeleting(null)
             setSelected(new Set())
             setOpenId(null)

@@ -776,6 +776,9 @@ func (u *UI) exportClient(p Profile) error {
 	if u.err != nil {
 		return u.err
 	}
+	if ok, e := u.confirmFileReplacement(path); !ok {
+		return e
+	}
 	b, e := JSON(c)
 	if e != nil {
 		return e
@@ -846,12 +849,30 @@ func (u *UI) exportAll(s State) error {
 	if u.err != nil {
 		return u.err
 	}
+	if ok, e := u.confirmFileReplacement(path); !ok {
+		return e
+	}
 	if e := AtomicWrite(path, []byte(links), 0600); e != nil {
 		return e
 	}
 	u.printf("已保存：%s\n", path)
 	return nil
 }
+
+// A suggested save path can already contain a previous export or backup.
+// Selecting the path is not consent to replace that file.
+func (u *UI) confirmFileReplacement(path string) (bool, error) {
+	_, e := os.Lstat(path)
+	switch {
+	case os.IsNotExist(e):
+		return true, nil
+	case e != nil:
+		return false, e
+	default:
+		return u.yes("文件已存在，确认覆盖", false), u.err
+	}
+}
+
 func (u *UI) links() error {
 	v := u.menu("连接链接", []menuItem{item("one", "查看或复制单个节点链接"), item("all", "查看全部节点链接"), item("client", "导出 sing-box 客户端配置")}, "返回")
 	if v == "" {
@@ -974,8 +995,10 @@ func (u *UI) nodeDetail(id string) error {
 			e = u.nodeMenu(p.ID)
 		case "delete":
 			if u.yes(fmt.Sprintf(u.a.T("删除 %s 及其服务"), p.Name), false) {
-				if e = u.a.Commit(s, removeProfile(s, p.ID), false); e == nil {
+				var result profileDeletion
+				if result, e = u.a.deleteProfiles([]string{p.ID}, p.Kind); e == nil {
 					u.good("节点已删除")
+					u.showProfileCleanup(result)
 					return nil
 				}
 			} else if u.err != nil {
@@ -1420,6 +1443,9 @@ func (u *UI) backupMenu() error {
 		return u.err
 	}
 	if v == "backup" {
+		if ok, e := u.confirmFileReplacement(path); !ok {
+			return e
+		}
 		if e := u.a.Backup(path); e != nil {
 			return e
 		}

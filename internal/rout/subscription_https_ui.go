@@ -141,7 +141,7 @@ func (u *UI) existingSubscriptionHTTPS(domain string) (bool, error) {
 			}
 			u.printf("仅接管独立文件：%s\n", path)
 			u.warn("接管后 Rout 可修改或移除此文件中的订阅站点；其他 Caddy 配置保持原样")
-			if u.yes("确认接管这个独立订阅配置文件", true) {
+			if u.yes("确认接管这个独立订阅配置文件", false) {
 				return true, u.a.AdoptSubscriptionHTTPS(domain)
 			}
 		default:
@@ -265,7 +265,7 @@ func (u *UI) subscriptionHTTPSRemove() error {
 		domains = []string{saved.Domain}
 	}
 	u.printf("域名：%s\n", strings.Join(domains, ", "))
-	if !u.yes("确认移除 Rout 管理的订阅 HTTPS 配置", true) {
+	if !u.yes("确认移除 Rout 管理的订阅 HTTPS 配置", false) {
 		return u.err
 	}
 	if e = u.a.RemoveSubscriptionHTTPS(); e != nil {

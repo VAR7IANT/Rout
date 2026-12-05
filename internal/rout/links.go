@@ -108,6 +108,13 @@ func URIOutbound(raw string) (M, error) {
 			cc = "bbr"
 		}
 		out["congestion_control"] = cc
+		// Imported TUIC links already preserve this option in Mihomo. Keep
+		// it in the sing-box outbound too; omitting "quic" selects its
+		// default native mode instead.
+		switch mode := q.Get("udp_relay_mode"); mode {
+		case "native", "quic":
+			out["udp_relay_mode"] = mode
+		}
 	}
 	switch transport := q.Get("type"); transport {
 	case "", "tcp":

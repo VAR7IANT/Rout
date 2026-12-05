@@ -1008,20 +1008,37 @@ func (a *App) TrafficGuard(id string) error {
 	return nil
 }
 func (a *App) removeTraffic(p Profile) error {
+	// The monitor heartbeat writes the same journal even while a configuration
+	// transaction holds the state lock. Serialize the final sample and journal
+	// update with it, taking the locks in the usual state-then-traffic order.
+	unlock, e := a.trafficLock()
+	if e != nil {
+		return e
+	}
+	defer unlock()
+
 	db, e := a.loadTraffic()
 	if e != nil {
 		return e
 	}
-	r, ok := db.Records[p.ID]
-	if !ok {
-		return nil
-	}
-	s, e := a.meter().Read(p)
+	m := a.meter()
+	s, e := m.Read(p)
 	if errors.Is(e, errMeterMissing) {
 		return nil
 	}
 	if e != nil {
 		return e
+	}
+	r, ok := db.Records[p.ID]
+	if !ok {
+		// Explicit deletion identifies this particular profile; Read and Delete
+		// each verify the table owner. A missing journal must not leave rules
+		// attached to a freed port, nor erase traffic we can still observe.
+		if e = p.trafficPolicy().Validate(); e != nil {
+			return e
+		}
+		r = newTrafficRecord(p, time.Now(), "")
+		r.Incomplete = true // Archived total is a lower bound, not a verified cycle.
 	}
 	if e = mergeTraffic(&r, s); e != nil {
 		return e
@@ -1030,7 +1047,11 @@ func (a *App) removeTraffic(p Profile) error {
 	if e = a.saveTraffic(db); e != nil {
 		return e
 	}
-	return a.meter().Delete(p)
+	e = m.Delete(p)
+	if errors.Is(e, errMeterMissing) {
+		return nil // Already removed after the final sample; cleanup is idempotent.
+	}
+	return e
 }
 func (a *App) recoverTraffic(state State, now time.Time) error {
 	path := filepath.Join(a.Home, "traffic.json")

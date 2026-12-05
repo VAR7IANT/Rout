@@ -18,6 +18,7 @@ type doctorRun struct {
 	fails, warns   int
 	permissionFix  []string
 	orphans        []string
+	profileCleanup []string
 	helperMismatch bool
 }
 
@@ -101,6 +102,12 @@ func (u *UI) doctor(fix bool) error {
 		}
 	}
 	d.permissions()
+	d.profileCleanup, e = a.pendingProfileCleanups()
+	if e != nil {
+		d.bad("无法检查已删除对象的待清理记录")
+	} else if len(d.profileCleanup) > 0 {
+		d.warn("有 %d 个对象的删除待恢复或清理", len(d.profileCleanup))
+	}
 
 	u.heading("内核")
 	needed := map[string]bool{}
@@ -363,12 +370,25 @@ func (d *doctorRun) finish(fix bool) error {
 				u.good("残留计量表已删除")
 			}
 		}
+		if len(d.profileCleanup) > 0 && u.yes("恢复未完成的对象删除或清理", false) {
+			for _, id := range d.profileCleanup {
+				handled, live, err := u.a.recoverProfileDeletion(id, "", true)
+				switch {
+				case err != nil:
+					d.bad("对象 %s 的删除恢复或清理尚未完成", id)
+				case handled && live:
+					u.good(fmt.Sprintf(u.a.T("已按保存的配置恢复对象 %s 的服务"), id))
+				case handled:
+					u.good(fmt.Sprintf(u.a.T("已完成对象 %s 的清理"), id))
+				}
+			}
+		}
 		if d.helperMismatch && u.yes("重新安装流量监控程序", false) {
 			if e := u.a.InstallTraffic(); e != nil {
 				u.fail(u.a.Error(e))
 			}
 		}
-	} else if len(d.permissionFix) > 0 || len(d.orphans) > 0 || d.helperMismatch {
+	} else if len(d.permissionFix) > 0 || len(d.orphans) > 0 || len(d.profileCleanup) > 0 || d.helperMismatch {
 		u.say("运行 rout doctor --fix 可在逐项确认后修复")
 	}
 	if d.fails > 0 {

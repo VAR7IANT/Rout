@@ -36,8 +36,9 @@ func nodeJSONOf(t *testing.T, raw []byte, id string) map[string]any {
 }
 
 // A node that never chose a policy leaves state.json exactly as earlier versions wrote it: no new
-// key, so a downgrade, a diff or an older tool sees nothing new. Its configuration is the legacy one.
-func TestLegacyNodeStateHasNoNewKeyAndRendersTheLegacyConfiguration(t *testing.T) {
+// key, so a downgrade or older tool can still read the state. Apply repairs DNS in the
+// derived engine file without changing state.
+func TestLegacyNodeStateHasNoNewKeyAndRegeneratesSystemDNS(t *testing.T) {
 	a := testApp(t)
 	n := aiTestNode(t, a, "vless", "Legacy")
 	raw := stateJSON(t, a)
@@ -52,11 +53,32 @@ func TestLegacyNodeStateHasNoNewKeyAndRendersTheLegacyConfiguration(t *testing.T
 	if p.OutboundPolicy != "" || p.outboundPolicy() != outAuto {
 		t.Fatalf("legacy node must read as Auto: %q", p.OutboundPolicy)
 	}
-	if !a.configInSync(p) {
-		t.Fatal("the configuration on disk is not what the state renders")
+	path := filepath.Join(a.profileDir(n.ID), "config.json")
+	var stale M
+	if e = json.Unmarshal(fileBytes(t, path), &stale); e != nil {
+		t.Fatal(e)
 	}
-	cfg := string(fileBytes(t, filepath.Join(a.profileDir(n.ID), "config.json")))
-	for _, banned := range []string{"domain_resolver", `"dns"`, "ip_version", "domain_strategy"} {
+	stale["dns"] = nil
+	delete(stale["route"].(M), "default_domain_resolver")
+	if bad, err := JSON(stale); err != nil {
+		t.Fatal(err)
+	} else if e = os.WriteFile(path, bad, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if a.configInSync(p) {
+		t.Fatal("stale engine file was accepted as the current configuration")
+	}
+	if e = a.Commit(s, s, true); e != nil {
+		t.Fatal(e)
+	}
+	if !a.configInSync(p) || !bytes.Equal(raw, stateJSON(t, a)) {
+		t.Fatal("apply must repair the generated file without changing the saved state")
+	}
+	cfg := string(fileBytes(t, path))
+	if !strings.Contains(cfg, `"default_domain_resolver"`) || !strings.Contains(cfg, `"type": "local"`) {
+		t.Fatal("legacy profile did not regenerate an explicit local resolver")
+	}
+	for _, banned := range []string{`"domain_resolver"`, "ip_version", "domain_strategy"} {
 		if strings.Contains(cfg, banned) {
 			t.Fatalf("a legacy node's configuration contains %q:\n%s", banned, cfg)
 		}
@@ -168,8 +190,8 @@ func TestBackupAndRestoreKeepThePolicy(t *testing.T) {
 	}
 }
 
-// A backup taken before this feature has no key and restores as Auto, byte-for-byte the legacy
-// configuration.
+// A backup taken before the outbound-family feature still restores as Auto.
+// Its rebuilt configuration now has a shared resolver, but no forced dial strategy.
 func TestRestoringAnOldBackupGivesAutoNodes(t *testing.T) {
 	src := testApp(t)
 	n := aiTestNode(t, src, "vless", "Old")
@@ -183,8 +205,22 @@ func TestRestoringAnOldBackupGivesAutoNodes(t *testing.T) {
 	}
 	s, _ := dst.Load()
 	got, _ := Find(s, n.ID)
-	if got.OutboundPolicy != "" || strings.Contains(string(fileBytes(t, filepath.Join(dst.profileDir(n.ID), "config.json"))), "domain_resolver") {
-		t.Fatalf("old backup restored with a policy: %+v", got)
+	if got.OutboundPolicy != "" {
+		t.Fatalf("old backup restored with an outbound-family policy: %q", got.OutboundPolicy)
+	}
+	var rendered struct {
+		DNS       M   `json:"dns"`
+		Route     M   `json:"route"`
+		Outbounds []M `json:"outbounds"`
+	}
+	if e := json.Unmarshal(fileBytes(t, filepath.Join(dst.profileDir(n.ID), "config.json")), &rendered); e != nil {
+		t.Fatal(e)
+	}
+	if rendered.DNS == nil || rendered.Route["default_domain_resolver"] == nil || len(rendered.Outbounds) != 1 {
+		t.Fatal("old backup was not rebuilt with a usable shared DNS resolver")
+	}
+	if _, forced := rendered.Outbounds[0]["domain_resolver"]; forced {
+		t.Fatal("Auto gained a per-outbound resolver policy")
 	}
 }
 

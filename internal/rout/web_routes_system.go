@@ -1,15 +1,19 @@
 package rout
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
+	"os/exec"
 	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -172,15 +176,60 @@ func redactLog(s string) string {
 	return s
 }
 
+const serviceLogLimit = 256 << 10
+
+// boundedLogTail retains a fixed-size tail even when one line is bigger than
+// the budget. A cut line is dropped because it can contain a partial secret.
+type boundedLogTail struct {
+	buf []byte
+	cut bool
+}
+
+func (t *boundedLogTail) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= serviceLogLimit {
+		t.cut = t.cut || len(t.buf)+n > serviceLogLimit
+		t.buf = append(t.buf[:0], p[n-serviceLogLimit:]...)
+		return n, nil
+	}
+	if drop := len(t.buf) + n - serviceLogLimit; drop > 0 {
+		t.cut = true
+		copy(t.buf, t.buf[drop:])
+		t.buf = t.buf[:len(t.buf)-drop]
+	}
+	if t.buf == nil {
+		t.buf = make([]byte, 0, serviceLogLimit)
+	}
+	t.buf = append(t.buf, p...)
+	return n, nil
+}
+
+func (t *boundedLogTail) bytes() []byte {
+	if !t.cut {
+		return t.buf
+	}
+	idx := bytes.IndexByte(t.buf, '\n')
+	if idx < 0 {
+		return nil
+	}
+	return t.buf[idx+1:]
+}
+
 func tailText(b []byte, lines int) string {
-	if len(b) > 256<<10 {
-		b = b[len(b)-256<<10:]
+	if len(b) > serviceLogLimit {
+		var t boundedLogTail
+		_, _ = t.Write(b)
+		b = t.bytes()
 	}
 	parts := strings.Split(strings.TrimRight(string(b), "\n"), "\n")
 	if len(parts) > lines {
 		parts = parts[len(parts)-lines:]
 	}
 	return strings.Join(parts, "\n")
+}
+
+func redactServiceLog(raw []byte, lines int, st State) string {
+	return redactLog(redactProxySecrets(tailText(raw, lines), st))
 }
 
 // serviceLog returns the recent output of one of Rout's own units. unit is "subscription",
@@ -205,27 +254,39 @@ func (a *App) serviceLog(st State, unit string, lines int) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	var raw []byte
+	var tail boundedLogTail
 	switch m {
 	case "systemd":
-		raw, e = runOutput(8*time.Second, "journalctl", "-u", name, "-n", strconv.Itoa(lines), "--no-pager", "-o", "short-iso")
-		if e != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, "journalctl", "-u", name, "-n", strconv.Itoa(lines), "--no-pager", "-o", "short-iso")
+		cmd.Stdout, cmd.Stderr = &tail, &tail
+		if e := cmd.Run(); e != nil {
 			return "", fmt.Errorf("无法读取服务日志")
 		}
 	case "openrc":
-		f, er := os.Open("/var/log/" + name + ".log")
+		f, er := os.OpenFile("/var/log/"+name+".log", os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
 		if er != nil {
 			return "", fmt.Errorf("无法读取服务日志")
 		}
 		defer f.Close()
-		if st, er := f.Stat(); er == nil && st.Size() > 256<<10 {
-			_, _ = f.Seek(-(256 << 10), 2)
+		st, er := f.Stat()
+		if er != nil || !st.Mode().IsRegular() {
+			return "", fmt.Errorf("无法读取服务日志")
 		}
-		raw, _ = readAllLimit(f, 256<<10)
+		if st.Size() > serviceLogLimit {
+			if _, er = f.Seek(st.Size()-serviceLogLimit, io.SeekStart); er != nil {
+				return "", fmt.Errorf("无法读取服务日志")
+			}
+			tail.cut = true
+		}
+		if _, er = io.Copy(&tail, io.LimitReader(f, serviceLogLimit)); er != nil {
+			return "", fmt.Errorf("无法读取服务日志")
+		}
 	default:
 		return "", errConflict("当前环境没有受管理的服务日志")
 	}
-	return redactLog(tailText(raw, lines)), nil
+	return redactServiceLog(tail.bytes(), lines, st), nil
 }
 
 type serviceReq struct {
