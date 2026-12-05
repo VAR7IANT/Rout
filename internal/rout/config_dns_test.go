@@ -2,6 +2,7 @@ package rout
 
 import (
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,14 +77,24 @@ func TestIntegrationSingBoxSystemDNSSOCKS5AndSOCKS5H(t *testing.T) {
 		_, _ = io.WriteString(w, "local origin")
 	}))
 	defer origin.Close()
-	// localhost is deliberately used in both cases: curl resolves it for SOCKS5
-	// and sends it unchanged to the generated server for SOCKS5H.
-	target := strings.Replace(origin.URL, "127.0.0.1", "localhost", 1)
+	host, originPort, err := net.SplitHostPort(origin.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// httptest listens only on IPv4 here. Some runners resolve localhost to
+	// ::1 first and SOCKS5 curl sends just that one address. Pin only curl's
+	// local lookup to the fixture IP; SOCKS5H must still send the unmodified
+	// hostname for sing-box to resolve via the generated configuration.
+	target := strings.Replace(origin.URL, host, "localhost", 1)
 	for _, mode := range []string{"socks5", "socks5h"} {
 		t.Run(mode, func(t *testing.T) {
-			result, err := exec.Command(curl, "-fsS", "--max-time", "5", "--noproxy", "",
-				"--proxy", mode+"://"+p.Listen+":"+itoa(p.Port), "--proxy-user",
-				p.Username+":"+p.Password, target).CombinedOutput()
+			args := []string{"-fsS", "--max-time", "5", "--noproxy", "",
+				"--proxy", mode + "://" + p.Listen + ":" + itoa(p.Port), "--proxy-user",
+				p.Username + ":" + p.Password}
+			if mode == "socks5" {
+				args = append(args, "--resolve", "localhost:"+originPort+":"+host)
+			}
+			result, err := exec.Command(curl, append(args, target)...).CombinedOutput()
 			if err != nil || string(result) != "local origin" {
 				t.Fatalf("request through generated %s config failed: %v %s", mode, err, result)
 			}
